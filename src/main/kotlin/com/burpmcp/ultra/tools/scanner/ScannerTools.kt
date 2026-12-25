@@ -25,7 +25,7 @@ object ScannerTools {
         // ---------------------------------------------------------------
         server.addTool(
             name = "scanner_start_crawl",
-            description = "Start a web crawl against one or more target URLs. Returns a task ID for tracking progress. Pro edition only.",
+            description = "Start a web crawl against one or more target URLs. Returns a task ID for tracking progress. The scope policy is checked for these start URLs only, not for links the crawl discovers. Pro edition only.",
             inputSchema = ToolSchema(
                 properties = buildJsonObject {
                     putJsonObject("urls") { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", "Target URLs to crawl") }
@@ -50,7 +50,7 @@ object ScannerTools {
                 val inScopeOnly = args["in_scope_only"]?.jsonPrimitive?.booleanOrNull ?: false
 
                 val result = bridge.startCrawl(urls, maxDepth, inScopeOnly)
-                CallToolResult(content = listOf(TextContent(result.toString())))
+                CallToolResult(content = listOf(TextContent(result.toString())), isError = "error" in result)
             } catch (e: Exception) {
                 CallToolResult(
                     content = listOf(TextContent(buildJsonObject {
@@ -66,15 +66,16 @@ object ScannerTools {
         // ---------------------------------------------------------------
         server.addTool(
             name = "scanner_start_audit",
-            description = "Start an active audit (vulnerability scan) against target URLs or specific HTTP requests. Supports light, normal, and thorough audit modes. Pro edition only.",
+            description = "Start an audit (vulnerability scan) of target URLs and/or specific HTTP requests. Only the given items are audited; to discover more pages use scanner_start_crawl. Check requests_added / failures in the result to see what was queued. Pro edition only.",
             inputSchema = ToolSchema(
                 properties = buildJsonObject {
-                    putJsonObject("urls") { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", "Target URLs to audit") }
-                    putJsonObject("requests") { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", "Base64-encoded HTTP requests to audit") }
-                    putJsonObject("audit_mode") { put("type", "string"); put("description", "Audit mode: light, normal, or thorough") }
-                    putJsonObject("crawl_first") { put("type", "boolean"); put("description", "Crawl targets before auditing") }
-                    putJsonObject("insertion_point_types") { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", "Insertion point types to audit") }
-                    putJsonObject("auth_header_name") { put("type", "string"); put("description", "Authentication header name") }
+                    putJsonObject("urls") { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", "Absolute http(s) URLs to audit, each queued as a GET request") }
+                    putJsonObject("requests") { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", "Base64-encoded HTTP requests to audit. The target comes from host/port/use_tls, else from each request's Host header") }
+                    putJsonObject("audit_mode") { put("type", "string"); put("description", "light = passive checks only; normal (default) and thorough = active checks (both use the same built-in Burp configuration)") }
+                    putJsonObject("host") { put("type", "string"); put("description", "Target host for 'requests' (default: each request's Host header)") }
+                    putJsonObject("port") { put("type", "integer"); put("description", "Target port for 'requests' (default: the Host header's port when 'host' is omitted, else 443, or 80 if use_tls is false)") }
+                    putJsonObject("use_tls") { put("type", "boolean"); put("description", "Whether 'requests' use HTTPS (default: true unless the port is 80)") }
+                    putJsonObject("auth_header_name") { put("type", "string"); put("description", "Authentication header name. Set on all Burp traffic to the audited scheme, host and port (replacing any existing value) until scanner_task_delete") }
                     putJsonObject("auth_header_value") { put("type", "string"); put("description", "Authentication header value") }
                 },
                 required = emptyList()
@@ -96,13 +97,28 @@ object ScannerTools {
                 }
 
                 val auditMode = args["audit_mode"]?.jsonPrimitive?.contentOrNull
-                val crawlFirst = args["crawl_first"]?.jsonPrimitive?.booleanOrNull ?: true
-                val insertionPointTypes = args["insertion_point_types"].asStringList()
                 val authHeaderName = args["auth_header_name"]?.jsonPrimitive?.contentOrNull
                 val authHeaderValue = args["auth_header_value"]?.jsonPrimitive?.contentOrNull
 
-                val result = bridge.startAudit(urls, requests, auditMode, crawlFirst, insertionPointTypes, authHeaderName, authHeaderValue)
-                CallToolResult(content = listOf(TextContent(result.toString())))
+                // Older schemas advertised these; Burp's API cannot honour them, so say so rather than ignore them.
+                val unsupported = listOfNotNull(
+                    "crawl_first".takeIf { args[it]?.jsonPrimitive?.booleanOrNull == true },
+                    "insertion_point_types".takeIf { !args[it].asStringList().isNullOrEmpty() }
+                )
+
+                val started = bridge.startAudit(
+                    urls, requests, auditMode, authHeaderName, authHeaderValue,
+                    host = args["host"]?.jsonPrimitive?.contentOrNull,
+                    port = args["port"]?.jsonPrimitive?.intOrNull,
+                    useTls = args["use_tls"]?.jsonPrimitive?.booleanOrNull
+                )
+                val result = if (unsupported.isEmpty()) started else JsonObject(
+                    started + ("unsupported_options" to JsonPrimitive(
+                        "Ignored: ${unsupported.joinToString()}. Burp's extension API has no such audit option; " +
+                            "use scanner_start_crawl to crawl."
+                    ))
+                )
+                CallToolResult(content = listOf(TextContent(result.toString())), isError = "error" in result)
             } catch (e: Exception) {
                 CallToolResult(
                     content = listOf(TextContent(buildJsonObject {
@@ -225,9 +241,9 @@ object ScannerTools {
                 properties = buildJsonObject {
                     putJsonObject("task_id") { put("type", "string"); put("description", "Audit task ID") }
                     putJsonObject("request") { put("type", "string"); put("description", "Base64-encoded HTTP request") }
-                    putJsonObject("host") { put("type", "string"); put("description", "Target host") }
-                    putJsonObject("port") { put("type", "integer"); put("description", "Target port") }
-                    putJsonObject("use_tls") { put("type", "boolean"); put("description", "Use TLS for the request") }
+                    putJsonObject("host") { put("type", "string"); put("description", "Target host (default: the request's Host header)") }
+                    putJsonObject("port") { put("type", "integer"); put("description", "Target port (default: the Host header's port when 'host' is omitted, else 443, or 80 if use_tls is false)") }
+                    putJsonObject("use_tls") { put("type", "boolean"); put("description", "Use HTTPS (default: true unless the port is 80)") }
                 },
                 required = listOf("task_id", "request")
             )
@@ -256,7 +272,7 @@ object ScannerTools {
                 val useTls = args["use_tls"]?.jsonPrimitive?.booleanOrNull
 
                 val result = bridge.addRequestToTask(taskId, reqData, host, port, useTls)
-                CallToolResult(content = listOf(TextContent(result.toString())))
+                CallToolResult(content = listOf(TextContent(result.toString())), isError = "error" in result)
             } catch (e: Exception) {
                 CallToolResult(
                     content = listOf(TextContent(buildJsonObject {

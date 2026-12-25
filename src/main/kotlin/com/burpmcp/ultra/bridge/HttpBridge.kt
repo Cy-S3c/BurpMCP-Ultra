@@ -19,6 +19,7 @@ import burp.api.montoya.http.message.requests.HttpRequest
 import burp.api.montoya.http.message.responses.HttpResponse
 import burp.api.montoya.http.message.responses.analysis.ResponseVariationsAnalyzer
 import burp.api.montoya.core.ByteArray as BurpByteArray
+import com.burpmcp.ultra.core.ServiceParts
 import com.burpmcp.ultra.events.EventBus
 import com.burpmcp.ultra.state.SessionRule
 import com.burpmcp.ultra.state.StateManager
@@ -753,6 +754,10 @@ class HttpBridge(
     // ---------------------------------------------------------------
 
     private fun matchesTrafficRuleRequest(rule: TrafficRule, request: HttpRequestToBeSent): Boolean {
+        // Exact, so a scan's credential cannot reach another port, plain HTTP or a similar host name.
+        if (rule.scanAuthOrigins != null && ServiceParts.of(request.httpService()).origin() !in rule.scanAuthOrigins) {
+            return false
+        }
         if (rule.matchUrl != null) {
             if (!SafeRegex.containsMatchIn(rule.matchUrl, request.url(), ignoreCase = true)) {
                 return false
@@ -807,6 +812,7 @@ class HttpBridge(
 
         if (rule.modifyAddHeader != null) {
             HeaderSafety.parseHeaderLine(rule.modifyAddHeader)?.let { (name, value) ->
+                if (rule.scanAuthOrigins != null) modified = modified.withRemovedHeader(name)
                 modified = modified.withAddedHeader(name, value)
             }
         }

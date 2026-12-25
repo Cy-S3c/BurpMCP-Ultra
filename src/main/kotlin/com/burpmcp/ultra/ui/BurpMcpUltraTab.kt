@@ -6,6 +6,7 @@ import burp.api.montoya.http.message.responses.HttpResponse
 import burp.api.montoya.ui.editor.EditorOptions
 import burp.api.montoya.ui.editor.HttpRequestEditor
 import burp.api.montoya.ui.editor.HttpResponseEditor
+import com.burpmcp.ultra.core.MontoyaCompat
 import com.burpmcp.ultra.bridge.BridgeFactory
 import com.burpmcp.ultra.core.BuildInfo
 import com.burpmcp.ultra.core.ConnectionInfo
@@ -1169,7 +1170,7 @@ class BurpMcpUltraTab(
             // Traffic rules
             trafficRulesModel.rowCount = 0
             for (r in stateManager.trafficRules) {
-                trafficRulesModel.addRow(arrayOf<Any?>(r.ruleId, r.direction, r.matchUrl ?: "*", r.matchHost ?: "*", r.modifyAddHeader ?: "", r.enabled))
+                trafficRulesModel.addRow(arrayOf<Any?>(r.ruleId, r.direction, r.matchUrl ?: "*", r.matchHost ?: r.scanAuthOrigins?.joinToString() ?: "*", r.modifyAddHeader ?: "", r.enabled))
             }
             // Session rules
             sessionRulesModel.rowCount = 0
@@ -1395,18 +1396,20 @@ class BurpMcpUltraTab(
 
     /** Runs a block on a background thread, catching errors. */
     private fun SwingWorker(api: MontoyaApi, desc: String, block: () -> Unit) {
-        Thread {
-            try { block() } catch (e: Exception) {
-                api.logging().logToError("BurpMCP-Ultra UI: $desc failed: ${e.message}")
-                // Surface the failure to the user instead of silently leaving an
-                // empty table — "errored" must not look identical to "no data".
-                SwingUtilities.invokeLater {
-                    JOptionPane.showMessageDialog(
-                        mainPanel, "${e.message ?: e.javaClass.simpleName}",
-                        desc.removeSuffix("..."), JOptionPane.WARNING_MESSAGE
-                    )
-                }
+        fun fail(t: Throwable) {
+            val message = MontoyaCompat.describe(t)
+            api.logging().logToError("BurpMCP-Ultra UI: $desc failed: $message")
+            // Surface the failure to the user instead of silently leaving an
+            // empty table — "errored" must not look identical to "no data".
+            SwingUtilities.invokeLater {
+                JOptionPane.showMessageDialog(
+                    mainPanel, message, desc.removeSuffix("..."), JOptionPane.WARNING_MESSAGE
+                )
             }
+        }
+        Thread {
+            // LinkageError is not an Exception: it is how a too-old Burp fails (issue #23).
+            try { block() } catch (e: Exception) { fail(e) } catch (e: LinkageError) { fail(e) }
         }.apply { isDaemon = true; name = "BurpMCP-Ultra-UI"; start() }
     }
 

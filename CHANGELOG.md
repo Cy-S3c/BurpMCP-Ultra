@@ -4,6 +4,36 @@ All notable changes to BurpMCP-Ultra are documented here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); this project uses
 [Semantic Versioning](https://semver.org/) (see `docs/ROADMAP.md` for the semver convention).
 
+## [Unreleased]
+
+### Fixed
+- **`scanner_start_audit` reported success but never scanned anything** ([#22](https://github.com/Cy-S3c/BurpMCP-Ultra/issues/22),
+  reported by **@hieuha**). `urls` was never used, and `requests` were built without an
+  `HttpService`, which Burp rejects — an error the tool swallowed. Both are now queued properly, the
+  result reports `requests_added`, `requests_failed` and `failures`, and the call returns an error
+  (leaving no empty task behind) if nothing could be queued. **Behaviour change:** `urls` audits now
+  send real scan traffic. They follow the `mcp_scope_mode` policy, as does `scanner_task_add_request`.
+  Whether Burp 2026.10.1 then runs the audit, which the reporter also questions, is still unconfirmed.
+- **The scan auth header was sent to every host.** `auth_header_name` / `auth_header_value` created a
+  rule covering all Burp traffic that outlived the scan. It now covers only the audited origins (scheme, host and port), is
+  removed by `scanner_task_delete`, and is not left behind when an audit fails to start. It replaces
+  an existing header of that name rather than sending two, and a second scan of the same origin with a
+  different value is refused, because the two scans would swap identities.
+- **`scanner_start_crawl` ignored the scope policy.** Out-of-scope start URLs are now refused
+  when `mcp_scope_mode` is `enforce`, and flagged when it is `warn`. Links the crawl discovers are not
+  checked: Burp's crawl API has no scope setting.
+- **Burp versions before 2025.10 failed with a bare method signature** ([#23](https://github.com/Cy-S3c/BurpMCP-Ultra/issues/23),
+  reported by **@STARS7yao**). The README promised "2025.x or later", but proxy and WebSocket history
+  need an API added in 2025.10. The requirement is corrected, the extension logs a warning at startup,
+  and tools, resources, the dashboard and the Proxy Explorer say which version is needed.
+
+### Changed
+- `scanner_start_audit` takes `host` / `port` / `use_tls` for `requests`. `crawl_first` and
+  `insertion_point_types` are gone from its schema: they never did anything, and Burp's API cannot
+  support them.
+- `scanner_task_add_request` uses the request's `Host` header when `host` is omitted, and defaults to
+  HTTPS on 443 like `http_send_request` (it used plain HTTP on 80).
+
 ## [2.3.2] — 2026-09-26 — Credential redaction & CJK-safe fonts
 
 Theme: two community-reported fixes — live credentials no longer enter the agent's context by

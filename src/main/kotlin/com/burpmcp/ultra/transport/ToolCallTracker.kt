@@ -1,5 +1,6 @@
 package com.burpmcp.ultra.transport
 
+import com.burpmcp.ultra.core.MontoyaCompat
 import com.burpmcp.ultra.events.EventBus
 import com.burpmcp.ultra.state.StateManager
 import io.modelcontextprotocol.kotlin.sdk.server.RegisteredTool
@@ -34,7 +35,17 @@ object ToolCallTracker {
                     val startTime = System.nanoTime()
                     val startInstant = Instant.now()
 
-                    val result: CallToolResult = originalHandler.invoke(request)
+                    // Tools catch Exception themselves; a LinkageError (Burp too old) would escape them.
+                    val result: CallToolResult = try {
+                        originalHandler.invoke(request)
+                    } catch (e: LinkageError) {
+                        CallToolResult(
+                            content = listOf(TextContent(buildJsonObject {
+                                put("error", MontoyaCompat.describe(e))
+                            }.toString())),
+                            isError = true
+                        )
+                    }
 
                     val elapsedMs = (System.nanoTime() - startTime) / 1_000_000
 

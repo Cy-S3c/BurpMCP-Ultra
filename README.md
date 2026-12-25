@@ -157,7 +157,7 @@ Browse to **http://127.0.0.1:9878** for the real-time web dashboard.
 | Tool | Description |
 |------|-------------|
 | `scanner_start_crawl` | Start a web crawl from seed URLs |
-| `scanner_start_audit` | Start active/passive scan with optional auth config |
+| `scanner_start_audit` | Audit URLs and/or raw requests (passive or active), with optional auth header |
 | `scanner_task_status` / `scanner_task_list` / `scanner_task_delete` | Manage scan/crawl tasks |
 | `scanner_task_add_request` | Add a request to a running audit |
 | `scanner_task_issues` | Get issues from a specific task |
@@ -550,7 +550,7 @@ Builds the JAR, optionally configures Caddy, and prints the MCP config to add.
 ## Requirements
 
 **To run (inside Burp):**
-- Burp Suite Professional 2025.x or later
+- Burp Suite Professional **2025.10 or later** (older versions lack API methods that proxy history needs)
 - Java 17+ — provided by Burp's bundled JRE (nothing to install)
 
 **To build from source:**

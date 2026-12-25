@@ -63,6 +63,8 @@ data class ProxyRule(
  * @property modifyRemoveHeader Header name to remove.
  * @property modifyReplaceHeader Map of header names to replacement values.
  * @property enabled Whether this rule is currently active.
+ * @property scanAuthOrigins Set only on a scan's auth rule: the exact `scheme://host:port` origins
+ *   (lower case) it applies to. Such a rule replaces an existing header instead of adding a second one.
  */
 data class TrafficRule(
     val ruleId: String,
@@ -73,7 +75,8 @@ data class TrafficRule(
     val modifyAddHeader: String? = null,
     val modifyRemoveHeader: String? = null,
     val modifyReplaceHeader: Map<String, String>? = null,
-    var enabled: Boolean = true
+    var enabled: Boolean = true,
+    val scanAuthOrigins: Set<String>? = null
 )
 
 /**
@@ -165,12 +168,16 @@ data class WebSocketMessage(
  * @property type "crawl" or "audit".
  * @property taskObject The actual Burp CrawlTask or AuditTask object.
  * @property createdAt ISO-8601 timestamp of task creation.
+ * @property authRuleId Traffic rule injecting this task's auth header; removed with the task.
+ * @property authOrigins Origins that rule applies to (lower case).
  */
 data class ScanTask(
     val taskId: String,
     val type: String,
     val taskObject: Any,
-    val createdAt: String
+    val createdAt: String,
+    val authRuleId: String? = null,
+    val authOrigins: Set<String> = emptySet()
 )
 
 /**
