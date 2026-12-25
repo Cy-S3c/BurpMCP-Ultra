@@ -15,12 +15,13 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); this pro
   send real scan traffic. They follow the `mcp_scope_mode` policy, as does `scanner_task_add_request`.
   Whether Burp 2026.10.1 then runs the audit, which the reporter also questions, is still unconfirmed.
 - **The scan auth header was sent to every host.** `auth_header_name` / `auth_header_value` created a
-  rule covering all Burp traffic that outlived the scan. It now covers only the audited hosts, is
+  rule covering all Burp traffic that outlived the scan. It now covers only the audited origins (scheme, host and port), is
   removed by `scanner_task_delete`, and is not left behind when an audit fails to start. It replaces
-  an existing header of that name rather than sending two, and a second scan of the same host with a
+  an existing header of that name rather than sending two, and a second scan of the same origin with a
   different value is refused, because the two scans would swap identities.
-- **`scanner_start_crawl` ignored the scope policy.** It is now refused for out-of-scope URLs when
-  `mcp_scope_mode` is `enforce`, like every other sending tool.
+- **`scanner_start_crawl` ignored the scope policy.** Out-of-scope start URLs are now refused
+  when `mcp_scope_mode` is `enforce`, and flagged when it is `warn`. Links the crawl discovers are not
+  checked: Burp's crawl API has no scope setting.
 - **Burp versions before 2025.10 failed with a bare method signature** ([#23](https://github.com/Cy-S3c/BurpMCP-Ultra/issues/23),
   reported by **@STARS7yao**). The README promised "2025.x or later", but proxy and WebSocket history
   need an API added in 2025.10. The requirement is corrected, the extension logs a warning at startup,

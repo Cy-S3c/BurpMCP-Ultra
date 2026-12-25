@@ -10,11 +10,13 @@ import burp.api.montoya.internal.MontoyaObjectFactory
 import burp.api.montoya.internal.ObjectFactoryLocator
 import burp.api.montoya.persistence.Persistence
 import burp.api.montoya.persistence.Preferences
+import burp.api.montoya.scanner.CrawlConfiguration
 import burp.api.montoya.scanner.Scanner
 import burp.api.montoya.scanner.audit.Audit
 import burp.api.montoya.scope.Scope
 import com.burpmcp.ultra.events.EventBus
 import com.burpmcp.ultra.state.StateManager
+import com.burpmcp.ultra.state.TrafficRule
 import com.burpmcp.ultra.tools.scanner.ScannerTools
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.server.ServerOptions
@@ -36,8 +38,9 @@ class ScannerStartAuditTest {
     private var scopeMode: String? = null
     private var inScope = true
     private var rejectAll = false
+    private var onScopeCheck: () -> Unit = {}
     private var rejectHost: String? = null
-    private val rawBytes = mutableListOf<String>()
+    private var linkFailure = false
     private var startFailure: RuntimeException? = null
     private var deleteFailure: RuntimeException? = null
     private var originalFactory: MontoyaObjectFactory? = null
@@ -45,14 +48,15 @@ class ScannerStartAuditTest {
     private fun service(host: String, port: Int, tls: Boolean): HttpService =
         fake(mapOf("host" to { host }, "port" to { port }, "secure" to { tls }))
 
-    private fun request(service: HttpService?, url: String): HttpRequest =
-        fake(mapOf("httpService" to { service }, "url" to { url }))
+    private fun request(service: HttpService?, url: String, raw: String = ""): HttpRequest =
+        fake(mapOf("httpService" to { service }, "url" to { url }, "toString" to { raw }))
 
     @BeforeTest fun installFactory() {
         originalFactory = ObjectFactoryLocator.FACTORY
         ObjectFactoryLocator.FACTORY = fake(mapOf(
+            "crawlConfiguration" to { fake<CrawlConfiguration>() },
             "httpService" to { a -> service(a[0] as String, a[1] as Int, a[2] as Boolean) },
-            "byteArray" to { a -> rawBytes += String(a.single() as ByteArray, Charsets.ISO_8859_1); fake<BurpByteArray>() },
+            "byteArray" to { a -> val text = String(a.single() as ByteArray, Charsets.ISO_8859_1); fake<BurpByteArray>(mapOf("toString" to { text })) },
             "httpRequestFromUrl" to { a ->
                 val (scheme, host, port) = Regex("(https?)://([^/:]*)(?::(\\d+))?.*").matchEntire(a[0] as String)!!.destructured
                 val tls = scheme == "https"
@@ -60,7 +64,7 @@ class ScannerStartAuditTest {
             },
             "httpRequest" to { a ->
                 val s = a.firstOrNull() as? HttpService
-                request(s, if (s == null) "" else "${if (s.secure()) "https" else "http"}://${s.host()}:${s.port()}/")
+                request(s, if (s == null) "" else "${if (s.secure()) "https" else "http"}://${s.host()}:${s.port()}/", a.last().toString())
             }
         ))
     }
@@ -71,6 +75,7 @@ class ScannerStartAuditTest {
         "addRequest" to { a ->
             val r = a[0] as HttpRequest
             // What Burp does (stack trace in issue #22).
+            if (linkFailure) throw NoSuchMethodError("burp.api.montoya.x")
             requireNotNull(r.httpService()) { "HttpRequest must have an HttpService." }
             require(!rejectAll && r.httpService().host() != rejectHost) { "rejected" }
             queued += r; rulesWhenQueued += state.trafficRules.size
@@ -81,7 +86,7 @@ class ScannerStartAuditTest {
 
     private val api: MontoyaApi = fake(mapOf(
         "scanner" to { fake<Scanner>(mapOf("startAudit" to { startFailure?.let { throw it }; auditsStarted++; audit })) },
-        "scope" to { fake<Scope>(mapOf("isInScope" to { inScope })) },
+        "scope" to { fake<Scope>(mapOf("isInScope" to { onScopeCheck(); inScope })) },
         "persistence" to { fake<Persistence>(mapOf("preferences" to { fake<Preferences>(mapOf("getString" to { scopeMode })) })) }
     ))
     private val bridge = ScannerBridge(api, EventBus(10), state)
@@ -149,11 +154,11 @@ class ScannerStartAuditTest {
     }
 
     /** Runs the live HTTP handler for a request to [host]; returns its final Authorization values. */
-    private fun sentAuth(host: String, vararg existing: String): List<String> {
+    private fun sentAuth(host: String, vararg existing: String, port: Int = 443, tls: Boolean = true): List<String> {
         val auth = existing.toMutableList()
         fun edited(): HttpRequest = fake(edits(auth) { edited() })
         val req = fake<HttpRequestToBeSent>(edits(auth) { edited() } + mapOf(
-            "httpService" to { service(host, 443, true) }, "url" to { "https://$host/" }
+            "httpService" to { service(host, port, tls) }, "url" to { "https://$host/" }
         ))
         val handler = HttpBridge(api, EventBus(10), state).createGlobalHttpHandler()
         val factory = ObjectFactoryLocator.FACTORY
@@ -172,6 +177,40 @@ class ScannerStartAuditTest {
     @Test fun `auth header replaces a stale one instead of duplicating it`() {
         bridge.startAudit(listOf("https://a.com/"), null, null, "Authorization", "Bearer NEW")
         assertEquals(listOf("Bearer NEW"), sentAuth("a.com", "Bearer OLD"))
+    }
+
+    @Test fun `auth header stays on the audited scheme and port`() {
+        bridge.startAudit(listOf("https://a.com/"), null, null, "Authorization", "Bearer S")
+        assertEquals(emptyList(), sentAuth("a.com", port = 80, tls = false))
+        assertEquals(emptyList(), sentAuth("a.com", port = 443, tls = false))
+        assertEquals(emptyList(), sentAuth("a.com", port = 8443))
+    }
+
+    @Test fun `a wildcard in a target host is not expanded`() {
+        bridge.startAudit(null, listOf(get), null, "Authorization", "Bearer S", host = "foo*.example.com")
+        assertFalse(authApplied("foo.example.com")); assertFalse(authApplied("foobar.example.com"))
+    }
+
+    @Test fun `a too-old Burp leaves no auth rule behind`() {
+        linkFailure = true
+        assertFailsWith<LinkageError> { bridge.startAudit(listOf("https://a.com/"), null, null, "Authorization", "Bearer S") }
+        assertNothingLeftBehind()
+    }
+
+    @Test fun `deleting a scan keeps a rule the caller stored under the same id`() {
+        val r = bridge.startAudit(listOf("https://a.com/"), null, null, "Authorization", "Bearer S")
+        val own = TrafficRule(r.str("auth_rule_id")!!, "request", modifyAddHeader = "X: 1")
+        state.trafficRules.clear(); state.trafficRules.add(own)
+        assertNull(bridge.deleteTask(r.str("task_id")!!)["auth_rule_removed"])
+        assertEquals(listOf(own), state.trafficRules.toList())
+    }
+
+    @Test fun `nothing is queued on a task deleted meanwhile`() {
+        val id = bridge.startAudit(listOf("https://a.com/"), null, null).str("task_id")!!
+        // The scope check runs after the task lookup, so this deletes the task mid-call.
+        onScopeCheck = { onScopeCheck = {}; bridge.deleteTask(id) }
+        assertNotNull(bridge.addRequestToTask(id, get, null, null, null)["error"])
+        assertEquals(1, queued.size)
     }
 
     @Test fun `two scans cannot swap identities on one host`() {
@@ -194,7 +233,7 @@ class ScannerStartAuditTest {
 
     @Test fun `bare LF headers are repaired and the body is untouched`() {
         bridge.startAudit(null, listOf(b64("POST / HTTP/1.1\nHost: a.com\n\n{\"x\":\"\\n\"}\n")), null)
-        assertEquals("POST / HTTP/1.1\r\nHost: a.com\r\n\r\n{\"x\":\"\\n\"}\n", rawBytes.single())
+        assertEquals("POST / HTTP/1.1\r\nHost: a.com\r\n\r\n{\"x\":\"\\n\"}\n", queued.single().toString())
     }
 
     @Test fun `urls Burp can parse but java URI cannot are accepted`() {
@@ -211,6 +250,8 @@ class ScannerStartAuditTest {
     @Test fun `crawl follows the scope policy`() {
         inScope = false; scopeMode = "enforce"
         assertNotNull(bridge.startCrawl(listOf("https://a.com/"), null, false)["out_of_scope"])
+        scopeMode = "warn"
+        assertEquals(1, bridge.startCrawl(listOf("https://a.com/"), null, false)["warnings"]!!.jsonArray.size)
     }
 
     @Test fun `auth header reaches audited hosts only and is gone after delete`() {
@@ -256,6 +297,11 @@ class ScannerStartAuditTest {
         suspend fun call(json: String) = tool.handler(CallToolRequest(CallToolRequestParams("scanner_start_audit", Json.parseToJsonElement(json).jsonObject)))
 
         assertEquals(true, call("""{"urls":["nope"]}""").isError)
+        inScope = false; scopeMode = "enforce"
+        val blocked = server.tools.getValue("scanner_start_crawl")
+            .handler(CallToolRequest(CallToolRequestParams("scanner_start_crawl", Json.parseToJsonElement("""{"urls":["https://a.com/"]}""").jsonObject)))
+        assertEquals(true, blocked.isError)
+        inScope = true
         val ok = call("""{"urls":["https://a.com/"],"crawl_first":true,"insertion_point_types":["header"]}""")
         assertNotEquals(true, ok.isError)
         val text = (ok.content.single() as TextContent).text

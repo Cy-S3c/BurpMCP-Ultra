@@ -5,7 +5,6 @@ import com.burpmcp.ultra.core.ServiceParts
 import com.burpmcp.ultra.safety.BoundedHttp
 import com.burpmcp.ultra.safety.HeaderSafety
 import com.burpmcp.ultra.safety.RequestHygiene
-import com.burpmcp.ultra.safety.SafeRegex
 import com.burpmcp.ultra.safety.ScopeGate
 import burp.api.montoya.scanner.AuditConfiguration
 import burp.api.montoya.scanner.AuditResult
@@ -58,7 +57,10 @@ class ScannerBridge(
      * @return JSON object with the task ID and status.
      */
     fun startCrawl(urls: List<String>, maxDepth: Int?, inScopeOnly: Boolean): JsonObject {
-        urls.firstNotNullOfOrNull { scopeGate.deny(it) }?.let { return it }
+        // Only the start URLs can be checked: CrawlConfiguration has no scope setting for what a crawl discovers.
+        val scope = urls.map { scopeGate.check(it) }
+        scope.firstNotNullOfOrNull { it.deny }?.let { return it }
+        val warnings = scope.mapNotNull { it.warning }.distinct()
 
         val crawlTask: Crawl
         try {
@@ -90,12 +92,15 @@ class ScannerBridge(
             put("status", statusMsg)
             put("urls", buildJsonArray { urls.forEach { add(it) } })
             put("in_scope_only", inScopeOnly)
+            if (warnings.isNotEmpty()) put("warnings", buildJsonArray { warnings.forEach { add(it) } })
             put("created_at", stateManager.scanTasks[taskId]!!.createdAt)
         }
     }
 
     /** One request to audit: where it goes, and the Montoya request carrying that service. */
-    private class Seed(val label: String, val parts: ServiceParts.Parts, val request: HttpRequest)
+    private class Seed(val label: String, val request: HttpRequest) {
+        val origin: String = ServiceParts.of(request.httpService()).origin()
+    }
 
     private val scopeGate = ScopeGate(api)
 
@@ -108,7 +113,7 @@ class ScannerBridge(
         val request = HttpRequest.httpRequestFromUrl(url)
         val service = request.httpService()
         require(service != null && !service.host().isNullOrBlank()) { "Could not determine a host from '$url'." }
-        return Seed(url, ServiceParts.Parts(service.host(), service.port(), service.secure()), request)
+        return Seed(url, request)
     }
 
     /** Burp rejects an audit request that has no [HttpService] (issue #22), so always attach one. */
@@ -117,7 +122,7 @@ class ScannerBridge(
         val raw = RequestHygiene.normalizeHeaderCrlf(String(Base64.getDecoder().decode(base64.trim()), Charsets.ISO_8859_1))
         val parts = ServiceParts.fromRawRequest(raw, host, port, useTls)
         val service = HttpService.httpService(parts.host, parts.port, parts.useTls)
-        return Seed(label, parts, HttpRequest.httpRequest(service, BurpByteArray.byteArray(*raw.toByteArray(Charsets.ISO_8859_1))))
+        return Seed(label, HttpRequest.httpRequest(service, BurpByteArray.byteArray(*raw.toByteArray(Charsets.ISO_8859_1))))
     }
 
     /**
@@ -186,19 +191,18 @@ class ScannerBridge(
 
         var authRuleId: String? = null
         var auditTask: Audit? = null
-        var authHosts = if (authHeader != null) hostsOf(seeds) else emptySet()
+        var authOrigins = if (authHeader != null) seeds.map { it.origin }.toSet() else emptySet()
         try {
             // In place before the first request is queued, so no scan traffic goes out without it,
-            // and limited to the audited hosts so the credential reaches nobody else.
+            // and limited to the audited origins so the credential reaches nobody else.
             if (authHeader != null) {
                 val rule = TrafficRule(
                     ruleId = stateManager.generateId("auth-rule"),
                     direction = "request",
-                    matchHost = exactHostsPattern(authHosts),
                     modifyAddHeader = authHeader,
-                    addHeaderReplaces = true
+                    scanAuthOrigins = authOrigins
                 )
-                addAuthRule(rule, authHosts)?.let { return errorJson("Failed to start audit: $it") }
+                addAuthRule(rule)?.let { return errorJson("Failed to start audit: $it") }
                 authRuleId = rule.ruleId
             }
 
@@ -218,11 +222,12 @@ class ScannerBridge(
                 return auditFailed("Failed to start audit: Burp accepted none of the requests", failures)
             }
 
-            // Hosts Burp refused are not being audited, so they must not receive the credential.
-            if (authRuleId != null && hostsOf(accepted) != authHosts) {
-                authHosts = hostsOf(accepted)
+            // Origins Burp refused are not being audited, so they must not receive the credential.
+            val targets = accepted.map { it.origin }.toSet()
+            if (authRuleId != null && targets != authOrigins) {
+                authOrigins = targets
                 stateManager.trafficRules.replaceAll {
-                    if (it.ruleId == authRuleId) it.copy(matchHost = exactHostsPattern(authHosts)) else it
+                    if (it.ruleId == authRuleId && it.scanAuthOrigins != null) it.copy(scanAuthOrigins = targets) else it
                 }
             }
 
@@ -233,7 +238,7 @@ class ScannerBridge(
                 taskObject = auditTask,
                 createdAt = Instant.now().toString(),
                 authRuleId = authRuleId,
-                authHosts = authHosts
+                authOrigins = authOrigins
             )
             stateManager.scanTasks[taskId] = scanTask
 
@@ -247,15 +252,15 @@ class ScannerBridge(
                 put("requests_added", accepted.size)
                 put("requests_failed", failures.size)
                 putFailures(failures)
-                put("targets", buildJsonArray { accepted.map { it.parts.origin() }.distinct().forEach { add(it) } })
+                put("targets", buildJsonArray { targets.forEach { add(it) } })
                 if (warnings.isNotEmpty()) put("warnings", buildJsonArray { warnings.distinct().forEach { add(it) } })
                 put("created_at", scanTask.createdAt)
                 if (authRuleId != null) {
                     put("auth_rule_id", authRuleId)
                     put(
                         "auth_note",
-                        "Traffic rule '$authRuleId' sets the auth header on ALL Burp traffic to ${authHosts.joinToString()} " +
-                            "(no other hosts). scanner_task_delete removes it."
+                        "Traffic rule '$authRuleId' sets the auth header on ALL Burp traffic to ${authOrigins.joinToString()} " +
+                            "(nowhere else). scanner_task_delete removes it."
                     )
                 }
             }
@@ -265,6 +270,10 @@ class ScannerBridge(
         } catch (e: Exception) {
             discardAudit(auditTask, authRuleId)
             return errorJson("Failed to start audit: ${e.message}")
+        } catch (e: LinkageError) {
+            // Burp too old (issue #23): explained by ToolCallTracker, but the credential must go first.
+            discardAudit(auditTask, authRuleId)
+            throw e
         }
     }
 
@@ -289,28 +298,27 @@ class ScannerBridge(
         try { task?.delete() } catch (_: Exception) { }
     }
 
-    private fun hostsOf(seeds: List<Seed>): Set<String> = seeds.map { it.parts.host.lowercase() }.toSet()
-
     /**
      * Adds a scan auth [rule], unless another scan already sends a different value of the same
-     * header to one of [hosts]: rules act on all traffic to a host, so the two scans would swap
-     * identities. Returns the reason when refused, else null.
+     * header to one of its origins: rules act on all traffic to an origin, so the two scans would
+     * swap identities. Returns the reason when refused, else null.
      */
-    private fun addAuthRule(rule: TrafficRule, hosts: Set<String>): String? = synchronized(stateManager.trafficRules) {
+    private fun addAuthRule(rule: TrafficRule): String? = synchronized(stateManager.trafficRules) {
         val name = rule.modifyAddHeader!!.substringBefore(':').trim()
         for (other in stateManager.trafficRules) {
-            if (!other.addHeaderReplaces || !other.enabled || other.modifyAddHeader == rule.modifyAddHeader) continue
+            if (other.scanAuthOrigins == null || !other.enabled || other.modifyAddHeader == rule.modifyAddHeader) continue
             if (!other.modifyAddHeader!!.substringBefore(':').trim().equals(name, ignoreCase = true)) continue
-            val host = hosts.firstOrNull { SafeRegex.matches(other.matchHost!!, it, ignoreCase = true) } ?: continue
-            return@synchronized "another scan already sends a different $name header to $host (rule '${other.ruleId}'). " +
+            val origin = rule.scanAuthOrigins!!.firstOrNull { it in other.scanAuthOrigins } ?: continue
+            return@synchronized "another scan already sends a different $name header to $origin (rule '${other.ruleId}'). " +
                 "Delete that scan with scanner_task_delete, or remove the rule with http_remove_traffic_rule, first."
         }
         stateManager.trafficRules.add(rule)
         null
     }
 
+    /** Leaves a rule the caller has since stored under the same id with http_set_traffic_rule. */
     private fun removeAuthRule(ruleId: String?): Boolean =
-        ruleId != null && stateManager.trafficRules.removeIf { it.ruleId == ruleId }
+        ruleId != null && stateManager.trafficRules.removeIf { it.ruleId == ruleId && it.scanAuthOrigins != null }
 
     /**
      * Returns the current status of a scan task.
@@ -401,7 +409,11 @@ class ScannerBridge(
     fun deleteTask(taskId: String): JsonObject {
         val scanTask = stateManager.scanTasks[taskId]
             ?: return buildJsonObject { put("error", "Task not found: $taskId") }
+        return synchronized(scanTask) { deleteTask(scanTask) }
+    }
 
+    private fun deleteTask(scanTask: ScanTask): JsonObject {
+        val taskId = scanTask.taskId
         // Removed even if Burp then fails to delete the task: a credential must not outlive the request to stop.
         val authRuleRemoved = removeAuthRule(scanTask.authRuleId)
         return try {
@@ -454,17 +466,21 @@ class ScannerBridge(
             val scope = scopeGate.check(seed.request.url())
             scope.deny?.let { return it }
 
-            task.addRequest(seed.request)
+            // deleteTask takes the same lock, so nothing is queued on a task that is already gone.
+            synchronized(scanTask) {
+                if (stateManager.scanTasks[taskId] !== scanTask) return errorJson("Task not found: $taskId")
+                task.addRequest(seed.request)
+            }
 
             buildJsonObject {
                 put("task_id", taskId)
-                put("target", seed.parts.origin())
+                put("target", seed.origin)
                 scope.warning?.let { put("warning", it) }
                 if (scanTask.authRuleId != null) {
-                    if (stateManager.trafficRules.none { it.ruleId == scanTask.authRuleId && it.enabled }) {
-                        put("auth_warning", "This task's auth rule has been removed or disabled, so requests are sent without the auth header")
-                    } else if (seed.parts.host.lowercase() !in scanTask.authHosts) {
-                        put("auth_warning", "This task's auth header is only sent to ${scanTask.authHosts.joinToString()}, not to ${seed.parts.host}")
+                    if (stateManager.trafficRules.none { it.ruleId == scanTask.authRuleId && it.enabled && it.scanAuthOrigins != null }) {
+                        put("auth_warning", "This task's auth rule has been removed, replaced or disabled, so requests are sent without the auth header")
+                    } else if (seed.origin !in scanTask.authOrigins) {
+                        put("auth_warning", "This task's auth header is only sent to ${scanTask.authOrigins.joinToString()}, not to ${seed.origin}")
                     }
                 }
                 put("request_added", true)
@@ -1056,10 +1072,6 @@ class ScannerBridge(
     }
 
     companion object {
-        /** A [TrafficRule.matchHost] regex matching exactly [hosts] — no subdomains, no wildcards. */
-        internal fun exactHostsPattern(hosts: Collection<String>): String =
-            hosts.joinToString("|", "(?:", ")") { it.replace(Regex("[^A-Za-z0-9-]"), "\\\\$0") }
-
         /**
          * Decodes an HTTP message payload supplied to [createCustomIssue].
          *

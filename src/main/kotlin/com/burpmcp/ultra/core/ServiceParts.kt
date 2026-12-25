@@ -1,5 +1,6 @@
 package com.burpmcp.ultra.core
 
+import burp.api.montoya.http.HttpService
 import java.net.URI
 
 /**
@@ -19,9 +20,11 @@ object ServiceParts {
 
     /** @param host never blank; @param port already defaulted from the scheme when absent. */
     data class Parts(val host: String, val port: Int, val useTls: Boolean) {
-        /** e.g. `https://example.com:443` */
-        fun origin(): String = (if (useTls) "https" else "http") + "://$host:$port"
+        /** e.g. `https://example.com:443`, lower case so it can be compared. */
+        fun origin(): String = (if (useTls) "https" else "http") + "://${host.lowercase()}:$port"
     }
+
+    fun of(service: HttpService): Parts = Parts(service.host(), service.port(), service.secure())
 
     /**
      * Parses [url] into the parts of an `HttpService`.
@@ -79,7 +82,10 @@ object ServiceParts {
                     "The request has no Host header, so its target is unknown. Provide 'host' (and 'port' / 'use_tls')."
                 )
         }
-        val effectivePort = port ?: headerHost?.groupValues?.get(2)?.toIntOrNull() ?: if (useTls == false) 80 else 443
+        val effectivePort = port
+            // A port too big for Int must fail the range check, not count as absent.
+            ?: headerHost?.groupValues?.get(2)?.ifEmpty { null }?.let { it.toIntOrNull() ?: Int.MAX_VALUE }
+            ?: if (useTls == false) 80 else 443
         require(effectivePort in 1..65535) { "Port $effectivePort is out of range (1-65535)." }
         return Parts(explicitHost ?: headerHost!!.groupValues[1], effectivePort, useTls ?: (effectivePort != 80))
     }

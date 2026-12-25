@@ -1170,7 +1170,7 @@ class BurpMcpUltraTab(
             // Traffic rules
             trafficRulesModel.rowCount = 0
             for (r in stateManager.trafficRules) {
-                trafficRulesModel.addRow(arrayOf<Any?>(r.ruleId, r.direction, r.matchUrl ?: "*", r.matchHost ?: "*", r.modifyAddHeader ?: "", r.enabled))
+                trafficRulesModel.addRow(arrayOf<Any?>(r.ruleId, r.direction, r.matchUrl ?: "*", r.matchHost ?: r.scanAuthOrigins?.joinToString() ?: "*", r.modifyAddHeader ?: "", r.enabled))
             }
             // Session rules
             sessionRulesModel.rowCount = 0

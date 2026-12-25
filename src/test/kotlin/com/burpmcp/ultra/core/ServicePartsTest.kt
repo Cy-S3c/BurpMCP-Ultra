@@ -92,7 +92,7 @@ class ServicePartsTest {
     }
 
     @Test fun `raw request without a usable target is refused`() {
-        for (r in listOf("GET / HTTP/1.0\r\n\r\n", raw(""), raw("a b"), raw("a.com:0"), raw("a.com:70000"),
+        for (r in listOf("GET / HTTP/1.0\r\n\r\n", raw(""), raw("a b"), raw("a.com:0"), raw("a.com:70000"), raw("a.com:99999999999"),
             "POST / HTTP/1.1\r\nX: 1\r\n\r\nHost: body.com"))
             assertFailsWith<IllegalArgumentException>(r) { ServiceParts.fromRawRequest(r, null, null, null) }
     }

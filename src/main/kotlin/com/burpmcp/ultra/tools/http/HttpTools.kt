@@ -778,6 +778,10 @@ Use \r\n for line endings in the request string. Returns all responses with payl
             if (rule.matchHost != null) put("match_host", rule.matchHost)
             if (rule.matchHeader != null) put("match_header", rule.matchHeader)
             if (rule.modifyAddHeader != null) put("modify_add_header", rule.modifyAddHeader)
+            if (rule.scanAuthOrigins != null) {
+                put("match_origins", buildJsonArray { rule.scanAuthOrigins.forEach { add(it) } })
+                put("replaces_existing_header", true)
+            }
             if (rule.modifyRemoveHeader != null) put("modify_remove_header", rule.modifyRemoveHeader)
             if (rule.modifyReplaceHeader != null) {
                 put("modify_replace_header", buildJsonObject {
