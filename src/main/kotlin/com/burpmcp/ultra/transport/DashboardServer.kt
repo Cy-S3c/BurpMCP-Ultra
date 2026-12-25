@@ -1,6 +1,7 @@
 package com.burpmcp.ultra.transport
 
 import burp.api.montoya.logging.Logging
+import com.burpmcp.ultra.core.MontoyaCompat
 import com.burpmcp.ultra.bridge.BridgeFactory
 import com.burpmcp.ultra.core.BuildInfo
 import com.burpmcp.ultra.core.ConnectionInfo
@@ -127,6 +128,8 @@ class DashboardServer(
                                     call.respondText(history.toString(), ContentType.Application.Json)
                                 } catch (e: Exception) {
                                     call.respondText("""{"error":"${e.message?.replace("\"", "'")}"}""", ContentType.Application.Json)
+                                } catch (e: LinkageError) {   // Burp too old for proxy history (issue #23)
+                                    call.respondText(buildJsonObject { put("error", MontoyaCompat.describe(e)) }.toString(), ContentType.Application.Json)
                                 }
                             }
 
@@ -1149,6 +1152,14 @@ setInterval(fetchRules, 10000);
 
 // Load initial proxy history from REST endpoint
 fetch('/api/proxy/recent?limit=100').then(function(r){return r.json();}).then(function(d) {
+    if (d.error) {
+        // Outside the list, which is rebuilt on every filter change.
+        var note = document.createElement('div');
+        note.className = 'empty-state';
+        note.textContent = 'Proxy history unavailable: ' + d.error;
+        elList.parentNode.insertBefore(note, elList);
+        return;
+    }
     if (d.items && d.items.length > 0) {
         // Add in reverse so newest are first
         var items = d.items.slice().reverse();

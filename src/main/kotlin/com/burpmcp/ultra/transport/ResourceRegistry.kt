@@ -1,5 +1,6 @@
 package com.burpmcp.ultra.transport
 
+import com.burpmcp.ultra.core.MontoyaCompat
 import com.burpmcp.ultra.bridge.BridgeFactory
 import com.burpmcp.ultra.events.EventBus
 import com.burpmcp.ultra.state.StateManager
@@ -203,6 +204,11 @@ object ResourceRegistry {
      *   addResource(uri, name, description, mimeType, readHandler)
      * where readHandler is a suspend (ReadResourceRequest) -> ReadResourceResult.
      */
+    private fun readError(uri: String, t: Throwable): String = buildJsonObject {
+        put("error", "Failed to read resource $uri")
+        put("message", MontoyaCompat.describe(t))
+    }.toString()
+
     private fun registerJsonResource(
         server: Server,
         uri: String,
@@ -219,10 +225,9 @@ object ResourceRegistry {
             val text = try {
                 produce()
             } catch (e: Exception) {
-                buildJsonObject {
-                    put("error", "Failed to read resource $uri")
-                    put("message", e.message ?: e.javaClass.simpleName)
-                }.toString()
+                readError(uri, e)
+            } catch (e: LinkageError) {   // Burp too old for this resource (issue #23)
+                readError(uri, e)
             }
 
             ReadResourceResult(

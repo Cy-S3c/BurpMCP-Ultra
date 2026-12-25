@@ -897,7 +897,8 @@ class ProxyBridge(
             "application/javascript", "text/javascript", "javascript", "js", "script" -> MimeType.SCRIPT
             "application/xml", "text/xml", "xml" -> MimeType.XML
             "application/yaml", "text/yaml", "yaml", "yml" -> MimeType.YAML
-            "text/event-stream", "sse" -> MimeType.SSE
+            // By name: the constant only exists from Burp 2025.7 (issue #23).
+            "text/event-stream", "sse" -> MimeType.values().find { it.name == "SSE" }
             "application/rtf", "text/rtf", "rtf" -> MimeType.RTF
             "image/svg+xml", "svg" -> MimeType.IMAGE_SVG_XML
             "image/png", "png" -> MimeType.IMAGE_PNG

@@ -26,6 +26,7 @@ class BurpMcpUltraExtension : BurpExtension {
     override fun initialize(api: MontoyaApi) {
         this.api = api
         api.extension().setName("BurpMCP-Ultra")
+        MontoyaCompat.startupWarning()?.let { api.logging().logToError("BurpMCP-Ultra: $it") }
 
         // Initialize event bus with ring buffer capacity
         eventBus = EventBus(maxBufferSize = 10000)
