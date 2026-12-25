@@ -49,6 +49,15 @@ object RequestHygiene {
             .replace(Regex("(?<!\r)\n"), "\r\n")
 
     /**
+     * Like [normalizeCrlf] but touches only bare LFs in the request line and headers, leaving the
+     * body and any literal "\n" text exactly as supplied. For byte-accurate (base64) requests.
+     */
+    fun normalizeHeaderCrlf(raw: String): String {
+        val headEnd = Regex("\\r?\\n\\r?\\n").find(raw)?.let { it.range.last + 1 } ?: raw.length
+        return raw.substring(0, headEnd).replace(Regex("(?<!\\r)\\n"), "\r\n") + raw.substring(headEnd)
+    }
+
+    /**
      * Maps a byte offset in [raw] to its position after [normalizeCrlf], so Intruder
      * payload positions stay aligned when bare-LF endings expand to CRLF. Because the
      * normalization is a left-to-right rewrite, the normalized length of the prefix up

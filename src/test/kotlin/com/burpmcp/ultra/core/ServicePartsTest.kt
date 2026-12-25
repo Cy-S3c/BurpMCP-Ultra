@@ -69,4 +69,31 @@ class ServicePartsTest {
         val e = assertFailsWith<IllegalArgumentException> { ServiceParts.fromUrl("", what = "issue url") }
         assertTrue(e.message!!.contains("issue url"), e.message!!)
     }
+
+    private fun raw(host: String) = "GET / HTTP/1.1\r\nHost: $host\r\n\r\n"
+
+    @Test fun `raw request target comes from the Host header, HTTPS by default`() {
+        assertEquals(ServiceParts.Parts("a.com", 443, true), ServiceParts.fromRawRequest(raw("a.com"), null, null, null))
+        assertEquals(ServiceParts.Parts("a.com", 80, false), ServiceParts.fromRawRequest(raw("a.com:80"), null, null, null))
+        assertEquals(ServiceParts.Parts("a.com", 8443, true), ServiceParts.fromRawRequest(raw("a.com:8443"), null, null, null))
+        assertEquals(ServiceParts.Parts("[::1]", 81, true), ServiceParts.fromRawRequest(raw("[::1]:81"), null, null, null))
+        assertEquals(ServiceParts.Parts("a.com", 80, false), ServiceParts.fromRawRequest(raw("a.com"), null, null, false))
+        assertEquals(ServiceParts.Parts("a.com", 443, true), ServiceParts.fromRawRequest("GET / HTTP/1.1\nhost: a.com\n\n", null, null, null))
+    }
+
+    @Test fun `explicit host ignores the Host header entirely`() {
+        assertEquals(ServiceParts.Parts("b.com", 443, true), ServiceParts.fromRawRequest(raw("a.com:80"), "b.com", null, null))
+    }
+
+    @Test fun `explicit host must be bare`() {
+        for (h in listOf("a.com:8443", "https://a.com", "a.com/x", "a b"))
+            assertFailsWith<IllegalArgumentException>(h) { ServiceParts.fromRawRequest(raw("a.com"), h, null, null) }
+        assertEquals("::1", ServiceParts.fromRawRequest(raw("a.com"), "::1", null, null).host)
+    }
+
+    @Test fun `raw request without a usable target is refused`() {
+        for (r in listOf("GET / HTTP/1.0\r\n\r\n", raw(""), raw("a b"), raw("a.com:0"), raw("a.com:70000"),
+            "POST / HTTP/1.1\r\nX: 1\r\n\r\nHost: body.com"))
+            assertFailsWith<IllegalArgumentException>(r) { ServiceParts.fromRawRequest(r, null, null, null) }
+    }
 }

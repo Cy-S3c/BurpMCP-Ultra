@@ -807,6 +807,7 @@ class HttpBridge(
 
         if (rule.modifyAddHeader != null) {
             HeaderSafety.parseHeaderLine(rule.modifyAddHeader)?.let { (name, value) ->
+                if (rule.addHeaderReplaces) modified = modified.withRemovedHeader(name)
                 modified = modified.withAddedHeader(name, value)
             }
         }
