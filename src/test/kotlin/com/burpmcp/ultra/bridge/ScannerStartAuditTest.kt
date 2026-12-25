@@ -103,9 +103,10 @@ class ScannerStartAuditTest {
     }
 
     @Test fun `urls are queued`() {
-        val r = bridge.startAudit(listOf("https://a.com/x", "http://b.com:8080/"), null, null)
+        val r = bridge.startAudit(listOf("https://a.com/x?q=1", "http://b.com:8080/"), null, null)
         assertEquals(2, r.int("requests_added")); assertEquals(0, r.int("requests_failed"))
         assertEquals(listOf("a.com" to 443, "b.com" to 8080), queued.map { it.httpService().host() to it.httpService().port() })
+        assertEquals(listOf("https://a.com/x?q=1", "http://b.com:8080/"), queued.map { it.url() })
         assertEquals(r.str("task_id"), state.scanTasks.keys.single())
     }
 
